@@ -134,9 +134,15 @@ fn tmux(args: &[&str]) -> Option<String> {
 
 /// Map of pid -> (ppid, argv) for the whole system.
 ///
-/// Linux: one `ps` call reading /proc via the ps binary.
+/// Linux: read /proc directly (no `ps` spawn; this runs every poll tick).
+/// Other unix: one `ps` call.
 /// Windows: the sysinfo-backed table (ps is unavailable).
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn process_table() -> HashMap<u32, (u32, String)> {
+    crate::procscan::process_table_proc()
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
 pub fn process_table() -> HashMap<u32, (u32, String)> {
     let mut table = HashMap::new();
     let Some(out) = Command::new("ps")

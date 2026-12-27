@@ -541,6 +541,32 @@ fn parse_stat(s: &str) -> Option<Stat> {
     })
 }
 
+/// pid -> (ppid, argv joined by spaces) for every process, read from /proc.
+/// Same shape as `ps -e -o pid=,ppid=,args=` without spawning it.
+#[cfg(target_os = "linux")]
+pub fn process_table_proc() -> HashMap<u32, (u32, String)> {
+    let mut table = HashMap::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return table;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(stat) = read_stat(pid) else { continue };
+        let mut args = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        for b in &mut args {
+            if *b == 0 {
+                *b = b' ';
+            }
+        }
+        // ps trims trailing blanks (processes that rewrite their title pad it).
+        let args = String::from_utf8_lossy(&args).trim_end().to_string();
+        table.insert(pid, (stat.ppid, args));
+    }
+    table
+}
+
 /// The controlling PTY is the terminal-tab boundary. Sibling tabs may share a
 /// terminal emulator and even a Unix session, but each interactive tab has its
 /// own PTY. Never broaden this to the session or emulator.
@@ -701,6 +727,22 @@ fn signal_process_tree(root: u32, signal: libc::c_int) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proc_table_matches_ps_for_own_process() {
+        let table = process_table_proc();
+        let me = std::process::id();
+        let (ppid, args) = table.get(&me).expect("own pid in table");
+        let ps = std::process::Command::new("ps")
+            .args(["-o", "ppid=,args=", "-p", &me.to_string()])
+            .output()
+            .unwrap();
+        let ps = String::from_utf8_lossy(&ps.stdout);
+        let mut it = ps.trim().splitn(2, char::is_whitespace);
+        assert_eq!(it.next().unwrap().parse::<u32>().unwrap(), *ppid);
+        assert_eq!(it.next().unwrap().trim(), args);
+    }
 
     #[cfg(not(windows))]
     #[test]
